@@ -62,6 +62,8 @@ export function validate(j) {
     !j.title.trim()
   )
     throw Error("Company and role are required.");
+  if (!/^[A-Z]{3}$/.test(j.currency))
+    throw Error("Use a three-letter currency code.");
   if (!stages.includes(j.stage)) throw Error("Invalid stage.");
   if (j.url && !/^https?:\/\/[^\s]+$/.test(j.url))
     throw Error("Use a complete http or https link.");
@@ -85,41 +87,69 @@ export function validate(j) {
       throw Error("Date must include a timezone.");
   return j;
 }
-export function rank(j) {
+export const defaults = {
+  backend: 30,
+  title: 15,
+  location: 15,
+  pay: 25,
+  senior: 40,
+  years: 20,
+  clearance: 50,
+};
+export function readWeights(raw) {
+  try {
+    const data = JSON.parse(raw);
+    if (
+      Object.keys(defaults).every(
+        (k) => Number.isInteger(data[k]) && data[k] >= 0 && data[k] <= 100,
+      )
+    )
+      return { ...defaults, ...data };
+  } catch {}
+  return defaults;
+}
+export function nextDate(j, now = Date.now()) {
+  const interview = Date.parse(j.interview);
+  return Math.min(
+    j.due ? Date.parse(j.due) : Infinity,
+    interview >= now ? interview : Infinity,
+  );
+}
+export function rank(j, w = defaults) {
   let score = 0,
     reasons = [];
   let text = (j.title + " " + j.description).toLowerCase();
   if (/\b(senior|staff|principal|lead|director)\b/i.test(j.title)) {
-    score -= 40;
+    score -= w.senior;
     reasons.push("Title indicates senior-level expectations");
   }
   if (/\b(backend|back.end|infrastructure|platform|distributed)\b/.test(text)) {
-    score += 30;
+    score += w.backend;
     reasons.push("Backend / infrastructure terms in posting");
   }
   if (/\b(software|engineer|developer)\b/i.test(j.title)) {
-    score += 15;
+    score += w.title;
     reasons.push("Engineering role title");
   }
   const years = [...text.matchAll(/\b(\d{1,2})\+?\s*(?:years|yrs)/g)].map(
     (m) => +m[1],
   );
   if (years.some((n) => n > 3)) {
-    score -= 20;
+    score -= w.years;
     reasons.push("Posting mentions more than 3 years; review requirements");
   }
   if (/security clearance|top secret/.test(text)) {
-    score -= 50;
+    score -= w.clearance;
     reasons.push("Clearance language: review eligibility");
   }
   if (j.currency === "USD" && j.salary_max !== null) {
     if (j.salary_max >= 180000) {
-      score += 25;
+      score += w.pay;
       reasons.push("Stated pay ceiling reaches $180k; not a guaranteed offer");
     }
   } else reasons.push("Comparable USD pay unknown");
   if (/new york|nyc|austin|remote/i.test(j.location)) {
-    score += 15;
+    score += w.location;
     reasons.push("Preferred location or remote");
   }
   return { score: Math.max(0, Math.min(100, score)), reasons };

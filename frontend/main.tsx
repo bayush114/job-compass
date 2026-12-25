@@ -2,6 +2,9 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   blank,
+  defaults,
+  readWeights,
+  nextDate,
   stages,
   key,
   validate,
@@ -17,6 +20,7 @@ type Job = Omit<ReturnType<typeof blank>, "salary_min" | "salary_max"> & {
 } & {
   id: string;
   version: number;
+  last_seen_at?: string | null;
   created_at: string;
   updated_at: string;
   history: { at: string; stage: string }[];
@@ -43,12 +47,23 @@ function App() {
     [edit, setEdit] = useState<Job | null>(null),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
+    [provider, setProvider] = useState("greenhouse"),
+    [weights, setWeights] = useState(
+      () => readWeights(localStorage.getItem("fit-weights")) as typeof defaults,
+    ),
+    [minimum, setMinimum] = useState(0),
+    [saveError, setSaveError] = useState(""),
     [board, setBoard] = useState(""),
     [runs, setRuns] = useState<any[]>([]),
     [token, setToken] = useState(
       sessionStorage.getItem("job-compass-token") || "",
     ),
     [connected, setConnected] = useState(false);
+  function configure(next: typeof defaults) {
+    localStorage.setItem("fit-weights", JSON.stringify(next));
+    setWeights(next);
+  }
+  const fit = (j: Job) => rank(j, weights);
   const active = jobs.filter(
     (j) => !["Rejected", "Withdrawn"].includes(j.stage),
   );
@@ -56,6 +71,7 @@ function App() {
     .filter(
       (j) =>
         (view !== "Focus" || upcoming(j)) &&
+        fit(j).score >= minimum &&
         (filter === "All stages" || j.stage === filter) &&
         `${j.company} ${j.title} ${j.location} ${j.notes}`
           .toLowerCase()
@@ -63,12 +79,10 @@ function App() {
     )
     .sort((a, b) =>
       sort === "Fit"
-        ? rank(b).score - rank(a).score
+        ? fit(b).score - fit(a).score
         : sort === "Company"
           ? a.company.localeCompare(b.company)
-          : (a.interview || a.due || "9999").localeCompare(
-              b.interview || b.due || "9999",
-            ),
+          : nextDate(a) - nextDate(b),
     );
   function persist(next: Job[]) {
     localStorage.setItem(storage, JSON.stringify(next));
@@ -93,6 +107,31 @@ function App() {
     }
     return r.json();
   }
+  async function connect() {
+    setBusy(true);
+    try {
+      const [data, history] = await Promise.all([api("jobs"), api("runs")]);
+      if (!Array.isArray(data) || !Array.isArray(history)) throw Error();
+      sessionStorage.setItem("job-compass-token", token);
+      setRuns(history);
+      setJobs(data);
+      setConnected(true);
+      setMessage("Connected. Browser records remain separate.");
+    } catch {
+      sessionStorage.removeItem("job-compass-token");
+      setMessage(
+        "Could not authenticate. Check your server and access token. Browser records are still available.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  React.useEffect(() => {
+    if (token) void connect();
+  }, []);
+  React.useEffect(() => {
+    setSaveError("");
+  }, [edit?.id]);
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!edit) return;
@@ -135,7 +174,7 @@ function App() {
       setEdit(null);
       setMessage("Saved. Your next move is on the board.");
     } catch (e) {
-      setMessage(String(e));
+      setSaveError(String(e));
     } finally {
       setBusy(false);
     }
@@ -215,10 +254,16 @@ function App() {
         "Austin, TX",
         "Saved",
         150000,
-        185000,
+        175000,
       ],
-    ].map(([company, title, location, stage, min, max]) => ({
+    ].map(([company, title, location, stage, min, max], i) => ({
       ...blank(),
+      next_action: [
+        "Prepare for recruiter call",
+        "Check application status",
+        "Review engineering team",
+      ][i],
+      due: i === 0 ? new Date(Date.now() + 86400000).toISOString() : "",
       company: String(company),
       title: String(title),
       location: String(location),
@@ -249,6 +294,7 @@ function App() {
             <button
               className={"nav " + (v === view ? "selected" : "")}
               key={v}
+              disabled={busy}
               onClick={() => setView(v)}
             >
               <span>
@@ -309,7 +355,7 @@ function App() {
                 : "A calmer place to run your job search, from first look to final offer."}
             </p>
           </div>
-          <button className="primary" onClick={newJob}>
+          <button className="primary" disabled={busy} onClick={newJob}>
             ＋ Add opportunity
           </button>
         </section>
@@ -354,6 +400,17 @@ function App() {
                 onChange={(e) => setQuery(e.target.value)}
               />
               <select
+                aria-label="Minimum fit"
+                value={minimum}
+                onChange={(e) => setMinimum(Number(e.target.value))}
+              >
+                {[0, 25, 50, 75].map((n) => (
+                  <option key={n} value={n}>
+                    {n ? "Fit ≥ " + n : "All scores"}
+                  </option>
+                ))}
+              </select>
+              <select
                 aria-label="Stage filter"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
@@ -388,6 +445,7 @@ function App() {
                         <button
                           className="mini-card"
                           key={j.id}
+                          disabled={busy}
                           onClick={() => setEdit(j)}
                         >
                           <b>{j.company}</b>
@@ -403,7 +461,12 @@ function App() {
             ) : (
               <div className="list">
                 {filtered.map((j) => (
-                  <button className="job" key={j.id} onClick={() => setEdit(j)}>
+                  <button
+                    className="job"
+                    key={j.id}
+                    disabled={busy}
+                    onClick={() => setEdit(j)}
+                  >
                     <span className="avatar">
                       {j.company.slice(0, 2).toUpperCase()}
                     </span>
@@ -427,14 +490,33 @@ function App() {
                     </span>
                     <span className="stage">{j.stage}</span>
                     <span className="score">
-                      {rank(j).score}
+                      {fit(j).score}
                       <small>FIT</small>
                     </span>
                   </button>
                 ))}
               </div>
             )}
-            {!filtered.length && (
+            {!filtered.length && jobs.length > 0 && (
+              <div className="empty">
+                <h2>
+                  {view === "Focus"
+                    ? "No matching follow-ups or interviews this week."
+                    : "No opportunities match these filters."}
+                </h2>
+                <button
+                  onClick={() => {
+                    setMinimum(0);
+                    setQuery("");
+                    setFilter("All stages");
+                    setView("Inbox");
+                  }}
+                >
+                  Show all opportunities
+                </button>
+              </div>
+            )}
+            {!jobs.length && (
               <div className="empty">
                 <span>↗</span>
                 <h2>Your next chapter starts here.</h2>
@@ -443,11 +525,13 @@ function App() {
                   <br />
                   and give it one clear next step.
                 </p>
-                <button className="primary" onClick={newJob}>
+                <button className="primary" disabled={busy} onClick={newJob}>
                   Add your first opportunity
                 </button>
                 {!connected && !jobs.length && (
-                  <button onClick={sample}>Explore fictional examples</button>
+                  <button disabled={busy} onClick={sample}>
+                    Explore fictional examples
+                  </button>
                 )}
               </div>
             )}
@@ -455,6 +539,8 @@ function App() {
         )}
         {view === "Radar" && (
           <Radar
+            jobs={jobs}
+            setWorking={setBusy}
             connected={connected}
             api={api}
             refresh={async () => {
@@ -466,7 +552,7 @@ function App() {
         )}
         {view === "Sources" && (
           <section className="panel">
-            <span className="overline">GREENHOUSE · PUBLIC JOB BOARDS</span>
+            <span className="overline">PUBLIC JOB BOARDS</span>
             <h2>Bring a company’s roles into your inbox.</h2>
             <p>
               Imports deduplicate by board and posting ID. Existing application
@@ -482,7 +568,7 @@ function App() {
                     throw Error(
                       "Connect the Python server in Settings to run ingestion.",
                     );
-                  const r = await api("ingest", "POST", { board });
+                  const r = await api("ingest", "POST", { board, provider });
                   setRuns(await api("runs"));
                   setJobs(await api("jobs"));
                   setMessage(
@@ -498,11 +584,22 @@ function App() {
               }}
             >
               <label>
+                Provider
+                <select
+                  value={provider}
+                  onChange={(e) => setProvider(e.target.value)}
+                >
+                  <option value="greenhouse">Greenhouse</option>
+                  <option value="lever">Lever</option>
+                  <option value="ashby">Ashby</option>
+                </select>
+              </label>
+              <label>
                 Board slug
                 <input
                   required
-                  pattern="[a-zA-Z0-9_-]{1,80}"
-                  placeholder="Company’s Greenhouse board slug"
+                  pattern={"[a-zA-Z0-9_\\-]{1,80}"}
+                  placeholder="Company board name, e.g. example"
                   value={board}
                   onChange={(e) => setBoard(e.target.value)}
                 />
@@ -516,6 +613,7 @@ function App() {
               runs.map((r) => (
                 <article key={r.id}>
                   <b>
+                    {r.provider && r.provider + " · "}
                     {r.board} · {r.status}
                   </b>
                   <p>
@@ -523,7 +621,7 @@ function App() {
                     attempts
                   </p>
                   <small>
-                    {r.error || new Date(r.started_at).toLocaleString()}
+                    {new Date(r.started_at).toLocaleString()} {r.error}
                   </small>
                 </article>
               ))
@@ -537,45 +635,33 @@ function App() {
             <section className="panel">
               <h2>Storage & connection</h2>
               <p>
-                This hosted edition saves to this browser. The repository
-                includes a private FastAPI + PostgreSQL server. Run it locally
-                with Docker to enable ingestion and durable server storage.
+                Browser records stay on this device. Connect to the same-origin
+                API for feed imports and shared server storage. The token lasts
+                for this tab session.
               </p>
-              <label>
-                Server access token
-                <input
-                  aria-label="Server access token"
-                  type="password"
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                  autoComplete="off"
-                />
-              </label>
-              <button
-                onClick={async () => {
-                  try {
-                    const data = await api("jobs");
-                    if (!Array.isArray(data))
-                      throw Error(
-                        "No compatible API at this origin. Run the Docker app.",
-                      );
-                    setRuns(await api("runs"));
-                    sessionStorage.setItem("job-compass-token", token);
-                    setJobs(data);
-                    setConnected(true);
-                    setMessage("Connected. Browser records remain separate.");
-                  } catch {
-                    setMessage(
-                      "No authenticated API here. Use the Docker-hosted app and its APP_TOKEN.",
-                    );
-                  }
-                }}
-              >
-                Connect same-origin server
-              </button>
+              {!connected && (
+                <>
+                  <label>
+                    Server access token
+                    <input
+                      aria-label="Server access token"
+                      type="password"
+                      value={token}
+                      disabled={busy}
+                      onChange={(e) => setToken(e.target.value)}
+                      autoComplete="off"
+                    />
+                  </label>
+                  <button onClick={connect} disabled={busy || !token}>
+                    Connect same-origin server
+                  </button>
+                </>
+              )}
               {connected && (
                 <button
                   onClick={() => {
+                    setRuns([]);
+                    setMessage("");
                     setConnected(false);
                     setToken("");
                     sessionStorage.removeItem("job-compass-token");
@@ -613,6 +699,7 @@ function App() {
               <label className="file-label">
                 Import JSON
                 <input
+                  disabled={connected || busy}
                   aria-label="Import JSON backup"
                   type="file"
                   accept=".json"
@@ -621,14 +708,42 @@ function App() {
               </label>
             </section>
             <section className="panel">
-              <h2>How fit scores work</h2>
+              <h2>Fit weights</h2>
               <p>
-                Transparent rules use the role title, posting text, stated pay
-                and location. They favor backend/platform engineering and flag
-                seniority or clearance language. These are triage signals, not
-                eligibility decisions. Base, bonus and equity should be recorded
-                separately in compensation notes.
+                Adjust the points added or deducted for each signal. Display
+                scores stay between 0 and 100. Preferences stay in this browser.
+                The API keeps its default scoring rules.
               </p>
+              <div className="fields">
+                {(Object.keys(defaults) as (keyof typeof defaults)[]).map(
+                  (k) => (
+                    <label key={k}>
+                      {
+                        {
+                          backend: "Backend or platform",
+                          title: "Engineering title",
+                          location: "NYC, Austin or remote",
+                          pay: "USD ceiling of $180k+",
+                          senior: "Senior title penalty",
+                          years: "Over three years penalty",
+                          clearance: "Clearance penalty",
+                        }[k]
+                      }{" "}
+                      · {weights[k]}
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        value={weights[k]}
+                        onChange={(e) =>
+                          configure({ ...weights, [k]: Number(e.target.value) })
+                        }
+                      />
+                    </label>
+                  ),
+                )}
+              </div>
+              <button onClick={() => configure(defaults)}>Reset weights</button>
             </section>
           </div>
         )}
@@ -657,6 +772,14 @@ function App() {
                 ×
               </button>
             </div>
+            {edit.source_id && (
+              <p>
+                Source · {edit.source} · {edit.source_id}
+                {edit.last_seen_at &&
+                  " · Last seen " +
+                    new Date(edit.last_seen_at).toLocaleString()}
+              </p>
+            )}
             <form onSubmit={save}>
               <div className="fields">
                 {(
@@ -794,9 +917,9 @@ function App() {
                 />
               </label>
               <div className="explanation">
-                <b>{rank(edit).score}/100 · Why this fit score</b>
+                <b>{fit(edit).score}/100 · Why this fit score</b>
                 <ul>
-                  {rank(edit).reasons.map((r) => (
+                  {fit(edit).reasons.map((r) => (
                     <li key={r}>{r}</li>
                   ))}
                 </ul>
@@ -811,12 +934,13 @@ function App() {
                   ))}
                 </details>
               )}
-              {edit.url && (
+              {/^https?:\/\//.test(edit.url) && (
                 <a href={edit.url} target="_blank" rel="noopener noreferrer">
                   Open original posting ↗
                 </a>
               )}
               <div className="form-actions">
+                {saveError && <span role="alert">{saveError}</span>}
                 <button type="button" onClick={() => setEdit(null)}>
                   Cancel
                 </button>
@@ -832,11 +956,15 @@ function App() {
   );
 }
 function Radar({
+  jobs,
+  setWorking,
   connected,
   api,
   refresh,
   open,
 }: {
+  jobs: Job[];
+  setWorking: (value: boolean) => void;
   connected: boolean;
   api: (path: string, method?: string, data?: unknown) => Promise<any>;
   refresh: () => Promise<void>;
@@ -859,9 +987,10 @@ function Radar({
   React.useEffect(() => {
     if (connected)
       load().catch(() => setMessage("Could not load saved posts."));
-  }, [connected]);
+  }, [connected, jobs]);
   async function run(path: string, data?: unknown) {
     setBusy(true);
+    setWorking(true);
     try {
       const r = await api(path, "POST", data);
       setMessage(
@@ -873,6 +1002,7 @@ function Radar({
       setMessage(String(e));
     } finally {
       setBusy(false);
+      setWorking(false);
     }
   }
   return (

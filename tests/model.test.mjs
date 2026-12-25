@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   blank,
+  defaults,
+  readWeights,
+  nextDate,
   validate,
   key,
   merge,
@@ -88,4 +91,29 @@ test("CSV neutralizes formulas after whitespace and spreadsheet control characte
   assert.ok(
     csv([{ ...job(), notes: "ordinary note" }]).includes('"ordinary note"'),
   );
+});
+test("rank preferences survive a reload and corrupt values fall back", () => {
+  const custom = { ...defaults, backend: 0, pay: 0 };
+  assert.equal(rank(job(), readWeights(JSON.stringify(custom))).score, 30);
+  for (const value of [
+    "oops",
+    "null",
+    JSON.stringify({ ...defaults, years: -10 }),
+    JSON.stringify({ ...defaults, title: 101 }),
+  ]) {
+    assert.deepEqual(readWeights(value), defaults);
+  }
+});
+test("next action uses the earliest absolute date and ignores past interviews", () => {
+  const now = Date.parse("2026-01-01T00:00Z");
+  const due = "2026-01-01T03:00Z";
+  assert.equal(
+    nextDate({ due, interview: "2026-01-01T01:00-05:00" }, now),
+    Date.parse(due),
+  );
+  assert.equal(
+    nextDate({ due, interview: "2025-12-31T12:00Z" }, now),
+    Date.parse(due),
+  );
+  assert.equal(nextDate({}, now), Infinity);
 });

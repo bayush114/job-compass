@@ -1,4 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;600;700;800&display=swap");
 :root {
   font-family: "DM Sans", system-ui, sans-serif;
   color: #203e37;
@@ -559,5 +558,38 @@ details {
   }
   .panel {
     padding: 20px;
+  }
+}
+.form-actions [role="alert"] {
+  font-size: 13px;
+  color: #973225;
+  align-self: center;
+}
+.job-main,
+.panel,
+.mini-card,
+.editor {
+  overflow-wrap: anywhere;
+}
+.toolbar {
+  flex-wrap: wrap;
+}
+.overline,
+.stats span,
+.job-main small,
+.score small,
+.pay small {
+  color: #586d57;
+}
+@media (max-width: 650px) {
+  .form-actions {
+    bottom: -20px;
+    flex-wrap: wrap;
+  }
+  .toolbar select {
+    min-width: 125px;
+  }
+  .form-actions [role="alert"] {
+    width: 100%;
   }
 }
