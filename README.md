@@ -1,6 +1,6 @@
 # Job Compass
 
-[![CI](https://github.com/bayush114/New_Chat_Repo/actions/workflows/ci.yml/badge.svg)](https://github.com/bayush114/New_Chat_Repo/actions/workflows/ci.yml)
+[![CI](https://github.com/bayush114/job-compass/actions/workflows/ci.yml/badge.svg)](https://github.com/bayush114/job-compass/actions/workflows/ci.yml)
 
 A single-user job tracker that imports public listings, explains why a role ranks highly and keeps interview prep and follow-ups alongside each application. You decide when to apply. The app never sends applications or messages.
 
