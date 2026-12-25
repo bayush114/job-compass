@@ -2,21 +2,21 @@ import json
 import os
 import re
 import secrets
-import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from html import unescape
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import create_engine, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from backend.database import Job, Run, migrate
 
+from backend.database import Job, Run, migrate
+from backend.feeds import Ingest, postings
 from backend.radar import discover, evidence
 
 STAGES = ["Saved", "Applied", "Screen", "Interview", "Offer", "Rejected", "Withdrawn"]
@@ -72,10 +72,6 @@ class JobInput(BaseModel):
 
 class Edit(JobInput):
     version: int = Field(ge=1)
-
-
-class Ingest(BaseModel):
-    board: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
 
 
 class RadarImport(BaseModel):
@@ -134,6 +130,37 @@ def view(row):
         "version": row.version,
         "last_seen_at": row.last_seen_at,
     }
+
+
+def insert_posting(s, d, seen=None):
+    """Use a real DML transaction even with sqlite3 legacy transaction control."""
+    at = now()
+    d.update(
+        created_at=at,
+        updated_at=at,
+        history=[{"at": at, "stage": "Saved"}],
+        rank=rank(d),
+    )
+    dialect = sqlite if s.bind.dialect.name == "sqlite" else postgresql
+    dedup = key(d)
+    stmt = dialect.insert(Job).values(
+        id=str(uuid.uuid4()),
+        dedup=dedup,
+        payload=json.dumps(d),
+        version=1,
+        last_seen_at=seen,
+    )
+    inserted = (
+        s.scalar(
+            stmt.on_conflict_do_nothing(index_elements=[Job.dedup]).returning(Job.id)
+        )
+        is not None
+    )
+    if not inserted and seen:
+        s.query(Job).filter(
+            Job.dedup == dedup, (Job.last_seen_at.is_(None)) | (Job.last_seen_at < seen)
+        ).update({"last_seen_at": seen}, synchronize_session=False)
+    return inserted
 
 
 def create_app(url=None, token=None):
@@ -254,6 +281,8 @@ def create_app(url=None, token=None):
         report = {
             "id": str(uuid.uuid4()),
             "board": data.board,
+            "provider": data.provider,
+            "pages": 0,
             "started_at": now(),
             "status": "running",
             "added": 0,
@@ -265,81 +294,34 @@ def create_app(url=None, token=None):
         s.add(row)
         s.commit()
         try:
-            payload = None
             with httpx.Client(timeout=20, follow_redirects=False) as client:
-                for attempt in range(3):
-                    report["attempts"] = attempt + 1
-                    try:
-                        response = client.get(
-                            f"https://boards-api.greenhouse.io/v1/boards/{data.board}/jobs?content=true"
-                        )
-                        response.raise_for_status()
-                        payload = response.json()
-                        break
-                    except (
-                        httpx.TimeoutException,
-                        httpx.NetworkError,
-                        httpx.HTTPStatusError,
-                    ) as exc:
-                        if isinstance(
-                            exc, httpx.HTTPStatusError
-                        ) and exc.response.status_code not in [429, 500, 502, 503, 504]:
-                            raise
-                        if attempt == 2:
-                            raise
-                        time.sleep(2**attempt)
-            if not isinstance(payload, dict) or not isinstance(
-                payload.get("jobs"), list
-            ):
-                raise ValueError("Unexpected source response")
-            # Validate complete source response before writing; failed fetches never close jobs.
-            normalized = []
-            for x in payload["jobs"]:
-                d = JobInput(
-                    company=data.board,
-                    title=x["title"],
-                    location=x.get("location", {}).get("name", ""),
-                    url=x["absolute_url"],
-                    description=unescape(re.sub("<[^>]+>", " ", x.get("content", ""))),
-                    source="greenhouse:" + data.board.lower(),
-                    source_id=str(x["id"]),
-                ).model_dump()
-                normalized.append(d)
-            for d in normalized:
-                existing = s.scalar(select(Job).where(Job.dedup == key(d)))
-                if existing:
-                    report["existing"] += 1
-                    continue
-                d.update(
-                    created_at=now(),
-                    updated_at=now(),
-                    history=[{"at": now(), "stage": "Saved"}],
-                )
-                d["rank"] = rank(d)
-                # Savepoint protects the run when concurrent imports encounter the same posting.
-                try:
-                    with s.begin_nested():
-                        s.add(
-                            Job(
-                                id=str(uuid.uuid4()),
-                                dedup=key(d),
-                                payload=json.dumps(d),
-                                version=1,
-                            )
-                        )
-                        s.flush()
-                    report["added"] += 1
-                except IntegrityError:
-                    report["existing"] += 1
-            report["status"] = "succeeded"
+                jobs = [
+                    JobInput(
+                        company=data.board,
+                        source=f"{data.provider}:{data.board.lower()}",
+                        **item,
+                    ).model_dump()
+                    for item in postings(client, data, report)
+                ]
+            for job in jobs:
+                inserted = insert_posting(s, job, report["started_at"])
+                report["added" if inserted else "existing"] += 1
+            report.update(status="succeeded", finished_at=now())
+            row.payload = json.dumps(report)
             s.commit()
         except Exception as exc:
             s.rollback()
-            report.update(status="failed", added=0, error=str(exc)[:500])
-        report["finished_at"] = now()
-        row = s.get(Run, report["id"])
-        row.payload = json.dumps(report)
-        s.commit()
+            # Validation errors can include arbitrary provider data. Keep them out of run history.
+            error = "Import failed. Check the board and response format."
+            if isinstance(exc, httpx.HTTPStatusError):
+                error = f"Feed returned HTTP {exc.response.status_code}."
+            elif isinstance(exc, httpx.TransportError):
+                error = "Could not reach the feed. Try again later."
+            report.update(
+                status="failed", added=0, existing=0, error=error, finished_at=now()
+            )
+            row.payload = json.dumps(report)
+            s.commit()
         return report
 
     def save_leads(leads, s):
@@ -356,29 +338,10 @@ def create_app(url=None, token=None):
                 notes="Recruiter Radar: search evidence only. Verify the opening before applying.",
                 next_action="Read post and verify employer opening",
             ).model_dump()
-            if s.scalar(select(Job).where(Job.dedup == key(d))):
-                existing += 1
-                continue
-            d.update(
-                created_at=now(),
-                updated_at=now(),
-                history=[{"at": now(), "stage": "Saved"}],
-                radar=lead,
-            )
-            d["rank"] = rank(d)
-            try:
-                with s.begin_nested():
-                    s.add(
-                        Job(
-                            id=str(uuid.uuid4()),
-                            dedup=key(d),
-                            payload=json.dumps(d),
-                            version=1,
-                        )
-                    )
-                    s.flush()
+            d["radar"] = lead
+            if insert_posting(s, d):
                 added += 1
-            except IntegrityError:
+            else:
                 existing += 1
         return added, existing
 
