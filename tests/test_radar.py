@@ -139,3 +139,35 @@ def test_brave_adapter_filters_and_deduplicates(monkeypatch):
         and not result["errors"]
         and result["raw_results"] == 6
     )
+
+
+@pytest.mark.parametrize("fail,delay", [(False, 21600), (True, 60)])
+def test_worker_schedule_and_retry(monkeypatch, fail, delay):
+    import httpx
+
+    from backend import radar_worker
+
+    monkeypatch.setenv("APP_TOKEN", "test-only")
+    monkeypatch.setenv("RADAR_API_ORIGIN", "http://app:8000/")
+    monkeypatch.delenv("RADAR_INTERVAL_SECONDS", raising=False)
+
+    def post(self, url, headers):
+        assert url == "http://app:8000/api/radar/scan"
+        assert headers == {"Authorization": "Bearer test-only"}
+        return httpx.Response(
+            503 if fail else 200,
+            json={"status": "succeeded", "added": 0},
+            request=httpx.Request("POST", url),
+        )
+
+    class StopWorker(Exception):
+        pass
+
+    def sleep(seconds):
+        assert seconds == delay
+        raise StopWorker
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    monkeypatch.setattr(radar_worker.time, "sleep", sleep)
+    with pytest.raises(StopWorker):
+        radar_worker.main()

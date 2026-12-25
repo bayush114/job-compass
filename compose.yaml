@@ -12,6 +12,11 @@ services:
       retries: 10
   app:
     build: .
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     ports: ['127.0.0.1:8000:8000']
     environment:
       DATABASE_URL: postgresql+psycopg://jobs:${POSTGRES_PASSWORD}@db/jobs
@@ -28,6 +33,7 @@ services:
       APP_TOKEN: ${APP_TOKEN:?Set APP_TOKEN}
       RADAR_API_ORIGIN: http://app:8000
       RADAR_INTERVAL_SECONDS: '21600'
-    depends_on: [app]
+    depends_on:
+      app: {condition: service_healthy}
 volumes:
   jobs-data:
