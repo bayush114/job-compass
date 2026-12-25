@@ -6,3 +6,10 @@ node_modules
 .pytest_cache
 __pycache__
 .openai
+
+dist
+.env.*
+*.db-*
+*.sqlite*
+*.csv
+*backup*.json

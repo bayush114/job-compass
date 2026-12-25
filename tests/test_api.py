@@ -141,3 +141,38 @@ def test_board_cannot_target_arbitrary_urls(client):
         client.post("/api/ingest", json={"board": "http://localhost/admin"}).status_code
         == 422
     )
+
+
+def test_duplicate_edit_rolls_back(client):
+    first = client.post("/api/jobs", json=job(url="https://example.test/1")).json()
+    second = client.post("/api/jobs", json=job(url="https://example.test/2")).json()
+    changed = {**second, "stage": "Offer", "url": first["url"]}
+    assert client.put("/api/jobs/" + second["id"], json=changed).status_code == 409
+    assert second in client.get("/api/jobs").json()
+
+
+def test_migrate_legacy_database_twice(tmp_path):
+    import sqlite3
+    import json
+
+    path = tmp_path / "jobs.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, dedup TEXT UNIQUE NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO jobs VALUES('a','example',?,4)",
+            (json.dumps(job(notes="Keep", updated_at="2026-01-01")),),
+        )
+        db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        db.execute("""INSERT INTO runs VALUES('r','{"started_at":"2026-01-01"}')""")
+    for _ in range(2):
+        with TestClient(create_app(f"sqlite:///{path}", "test")) as c:
+            c.headers["Authorization"] = "Bearer test"
+            (saved,) = c.get("/api/jobs").json()
+            assert (saved["notes"], saved["version"], saved["last_seen_at"]) == (
+                "Keep",
+                4,
+                None,
+            )
+            assert len(c.get("/api/runs").json()) == 1

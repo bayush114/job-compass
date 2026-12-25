@@ -5,3 +5,12 @@ __pycache__/
 *.db
 .env
 .sites-runtime/
+
+dist/
+.ruff_cache/
+*.db-*
+*.sqlite*
+.env.*
+!.env.example
+*backup*.json
+*.csv

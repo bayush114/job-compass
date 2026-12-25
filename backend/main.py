@@ -12,9 +12,10 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import Column, Integer, String, Text, create_engine, select
+from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy.orm import Session
+from backend.database import Job, Run, migrate
 
 from backend.radar import discover, evidence
 
@@ -23,24 +24,6 @@ STAGES = ["Saved", "Applied", "Screen", "Interview", "Offer", "Rejected", "Withd
 
 def now():
     return datetime.now(timezone.utc).isoformat()
-
-
-class Base(DeclarativeBase):
-    pass
-
-
-class Job(Base):
-    __tablename__ = "jobs"
-    id = Column(String, primary_key=True)
-    dedup = Column(String, unique=True, nullable=False)
-    payload = Column(Text, nullable=False)
-    version = Column(Integer, nullable=False, default=1)
-
-
-class Run(Base):
-    __tablename__ = "runs"
-    id = Column(String, primary_key=True)
-    payload = Column(Text, nullable=False)
 
 
 class JobInput(BaseModel):
@@ -145,7 +128,12 @@ def rank(d):
 
 
 def view(row):
-    return {**json.loads(row.payload), "id": row.id, "version": row.version}
+    return {
+        **json.loads(row.payload),
+        "id": row.id,
+        "version": row.version,
+        "last_seen_at": row.last_seen_at,
+    }
 
 
 def create_app(url=None, token=None):
@@ -165,9 +153,11 @@ def create_app(url=None, token=None):
             raise RuntimeError(
                 "Set APP_TOKEN before starting; API refuses unauthenticated use"
             )
-        Base.metadata.create_all(engine)
-        yield
-        engine.dispose()
+        migrate(engine)
+        try:
+            yield
+        finally:
+            engine.dispose()
 
     app = FastAPI(title="Job Compass", lifespan=lifespan)
 
@@ -222,19 +212,25 @@ def create_app(url=None, token=None):
         if d["stage"] != old["stage"]:
             d["history"].append({"at": now(), "stage": d["stage"]})
         d["rank"] = rank(d)
+        if old["source_id"]:
+            d.update(source=old["source"], source_id=old["source_id"])
         if "radar" in old:
             d["radar"] = old["radar"]
-        result = (
-            s.query(Job)
-            .filter(Job.id == id, Job.version == data.version)
-            .update(
-                {"payload": json.dumps(d), "dedup": key(d), "version": data.version + 1}
-            )
-        )
-        if not result:
-            s.rollback()
-            raise HTTPException(409, "Concurrent edit; reload")
         try:
+            result = (
+                s.query(Job)
+                .filter(Job.id == id, Job.version == data.version)
+                .update(
+                    {
+                        "payload": json.dumps(d),
+                        "dedup": key(d),
+                        "version": data.version + 1,
+                    }
+                )
+            )
+            if not result:
+                s.rollback()
+                raise HTTPException(409, "Concurrent edit; reload")
             s.commit()
         except IntegrityError:
             s.rollback()
