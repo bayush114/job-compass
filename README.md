@@ -1,104 +1,120 @@
 # Job Compass
 
-A job-search workspace: ranked inbox, application board, interview dates, follow-up queue, preparation notes, compensation notes, stage history, JSON backups and CSV export. React/TypeScript UI with a FastAPI/SQLAlchemy backend and PostgreSQL deployment configuration.
+[![CI](https://github.com/bayush114/New_Chat_Repo/actions/workflows/ci.yml/badge.svg)](https://github.com/bayush114/New_Chat_Repo/actions/workflows/ci.yml)
 
-## Two operating modes
+A single-user job tracker that imports public listings, explains why a role ranks highly and keeps interview prep and follow-ups alongside each application. You decide when to apply. The app never sends applications or messages.
 
-The hosted Sites edition uses **browser localStorage**. It is usable for manual tracking and backup import/export; it does not synchronize devices or run ingestion. It starts empty; optional sample companies are fictional.
+![Inbox with three fictional opportunities and a scheduled follow-up](docs/screenshot.jpg)
 
-The Docker edition serves the same UI and authenticated API from one origin. It uses PostgreSQL and adds Greenhouse ingestion with bounded retries, deduplication, run history and optimistic concurrency checks. This is a single-user app. Do not expose it publicly without TLS and proper account authentication.
+## Try it with fictional data
 
-## Run with PostgreSQL
-
-Requires Docker Compose. Create an untracked `.env` with random URL-safe values:
-
-```
-POSTGRES_PASSWORD=replace-with-long-random-hex-value
-APP_TOKEN=replace-with-another-long-random-hex-value
-```
-
-Run `docker compose up --build`. Open `http://localhost:8000`, go to Settings and enter your APP_TOKEN to connect. The port is bound to loopback. Secrets are not shipped in this repository. PostgreSQL persists in the `jobs-data` volume. Initial tables are created on startup; schema migration tooling is a follow-up requirement before future schema changes.
-
-## Run without Docker
-
-```
-python -m venv .venv
-.venv/bin/pip install -r requirements.txt
-npm ci
-npm run build
-```
-
-Set APP_TOKEN to a random value in your shell. Optionally set DATABASE_URL to a PostgreSQL SQLAlchemy URL; otherwise a local SQLite file is used. Run `.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000`.
-
-## Ingestion
-
-Connect the server, open Sources and enter a company's Greenhouse board slug. The backend fetches only `boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true`; arbitrary URL inputs are rejected. It validates the whole response, inserts new jobs transactionally, skips existing source IDs, and never overwrites your notes/stage. Failed requests are recorded and do not mark roles closed. Up to three attempts cover network errors, 429 and selected 5xx responses. Ingestion runs synchronously in a server worker thread; an interrupted process may leave a run marked running. There is no background schedule or automatic application submission.
-
-## Ranking
-
-Rule-based, with visible explanations: engineering title, backend/platform terms, preferred location and a stated USD pay ceiling of $180k. Senior titles, mentions of >3 years and clearance language lower scores. Salary is not inferred from prose, base is not equated with total compensation, and eligibility requires human review. Ranking is not AI-generated.
-
-## Validation
-
-```
-.venv/bin/python -m pytest -q
-npm test
-npm run build
-```
-
-Backend tests cover auth, validation, persistence, duplicate submissions, stale edits, history, ingestion deduplication, retries, failures and source URL restrictions. Frontend model tests cover validation, backup deduplication, ranking, follow-ups and CSV formula escaping. API integration tests use isolated SQLite databases; Docker/PostgreSQL is not validated in this environment. Browser QA covers creating/editing opportunities, persistence, board, search and filters. No production personal records are included.
-
-## Current limits
-
-No email/calendar synchronization, automatic applications, paid services, scraping behind logins, multi-user accounts, server-side backup import, or notification delivery. Browser and server datasets remain separate. Back up before clearing browser storage. Follow-up dates drive the Focus view; they do not send reminders.
-
-![Job Compass with fictional sample data](docs/screenshot.jpg)
-
-## Recruiter Radar
-
-The **Radar** tab adds a separate inbox for public LinkedIn hiring-post evidence.
-Connect the private API, then scan or paste a public post URL and its text.
-Posts persist in the existing jobs table as JSON payloads; no table migration is
-needed. Editing a saved opportunity preserves its original radar evidence.
-Activity IDs normalize country domains, tracking parameters and alternate URLs
-into one source ID, so repeated scans preserve notes and application stages.
-
-Discovery runs six queries across SWE, ML/AI, MLOps and data roles. It defaults
-to Bing's public RSS search endpoint (no key). Optionally set
-`BRAVE_SEARCH_API_KEY` server-side to use Brave Search's API instead; that service
-requires your own credential and may charge for requests. Never put this key in
-the frontend or commit it. Search requests have bounded retries and timeouts.
-A failed query is recorded as incomplete coverage rather than a negative finding.
-
-**Coverage limitation:** a live Bing RSS smoke check in this implementation
-returned HTTP 200 with zero items. Public web search found LinkedIn hiring posts,
-but that does not establish that Bing will return them. Brave integration is
-covered by the adapter design, not a live credentialed verification. Treat the
-free provider as best-effort. Manual post capture is available when indexing
-misses something. LinkedIn profile fetches may return status 999; this app never
-tries to bypass login, scrape a signed-in feed or send outreach automatically.
-
-Dates are decoded from LinkedIn activity IDs, independent of search crawl dates;
-a repost's underlying vacancy may still be older. Automatic scans retain posts
-up to 14 days old, and filter to hiring and engineering/data language. Fit scores
-are transparent triage heuristics, not eligibility checks. Search snippets do
-not establish employer identity, compensation or whether a job remains open;
-those remain explicitly unverified until you review the original post/employer.
-The app does not automatically resolve employer career links or generate outreach.
-
-To run automatic scans every six hours alongside the private server:
+Install Node 24 and npm, clone this repository and run the following commands from its root.
 
 ```sh
-docker compose --profile radar up --build -d
+npm ci
+npm run dev
 ```
 
-The optional worker stores results and scan history through the authenticated
-API. It requires an always-running Docker host. It does not run on the static
-Sites edition or send notifications. For a non-Docker server, set
-`RADAR_API_ORIGIN=http://127.0.0.1:8000`, `APP_TOKEN`, and optionally
-`RADAR_INTERVAL_SECONDS` (minimum 3600), then run
-`python -m backend.radar_worker`. Only start one worker per deployment.
+Open the loopback URL printed by Vite and choose **Explore fictional examples** in an empty inbox. Try **Focus**, move a role to Interview, then change a fit weight in **Settings**. Refresh to see the saved result. This mode stores records only in this browser and origin. Export JSON before clearing site data.
 
-Validation covers source URL restrictions, encoded dates/staleness, duplicate
-posts, preserved notes/evidence, authentication, and visible search failures.
-Docker scheduling and live Brave retrieval require deployment-side validation.
+## Run the full application
+
+### SQLite
+
+Use Python 3.12 or 3.13 and Node 24. The following commands use a POSIX shell.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+npm ci
+npm run build
+export APP_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Before starting Uvicorn, copy the generated token locally if you want to connect the UI. On macOS, use `printf %s "$APP_TOKEN" | pbcopy`. Keep the same value across restarts to reuse an existing session. SQLite defaults to `jobs.db` in the current directory. The API refuses to start without a token.
+
+### Docker Compose with PostgreSQL 17
+
+Use Docker Compose v2 with `--wait` and OpenSSL. Generate a private local configuration once. Keep it with the database volume and never commit it.
+
+```sh
+(umask 077; set -C; printf 'APP_TOKEN=%s\nPOSTGRES_PASSWORD=%s\n' \
+  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
+docker compose up --build --wait
+```
+
+The sample [.env.example](.env.example) lists the supported Compose variables. PostgreSQL persists in the `jobs-data` volume. Use `docker compose down` to stop the stack while retaining it. The app binds to loopback. Use a private machine and a trusted browser. There is one shared bearer credential and no user management.
+
+For either backend, open [localhost:8000](http://127.0.0.1:8000), choose **Settings**, enter the APP_TOKEN and connect. The tab remembers it in session storage. **Disconnect** returns to that origin's browser records. Connecting never transfers local records. JSON import merges into browser storage only. CSV export escapes spreadsheet formula prefixes. Treat all exports as sensitive.
+
+## How a board import works
+
+In **Sources**, select a provider and enter its board slug, such as the company name in a hosted board URL. Only slugs containing letters, digits, underscores or hyphens are accepted. The API chooses the host and rejects redirects.
+
+| Feed | Fetch strategy | Posting identity |
+| --- | --- | --- |
+| [Greenhouse](https://developers.greenhouse.io/job-board.html) | Public board with descriptions | Job ID |
+| [Lever](https://github.com/lever/postings-api) | Global endpoint, pages of 100, at most 50 pages | Posting ID |
+| [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) | Public board, listed roles only | Final path component of job URL |
+
+The server validates the batch before writing. Each page gets up to three attempts for transport failures, rate limits and selected server errors. Provider, board and posting identity form the unique key. Repeat imports refresh the observation time without changing notes, stage, saved description or version. A failed page rolls back the batch. Missing listings never automatically close an application.
+
+**Ranking** starts at zero. Backend terms add 30, engineering titles and preferred locations each add 15, and an entered USD ceiling of at least $180,000 adds 25. Senior titles deduct 40, mentions of more than three years deduct 20 and clearance language deducts 50. The display clamps scores to 0–100. You can adjust weights per browser and filter the inbox by minimum score. The API stores the default score. Salary, eligibility and current availability require manual review.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React + TypeScript] -->|browser mode| Local[(localStorage)]
+  UI -->|same origin + bearer token| API[FastAPI]
+  Worker[Optional radar worker] -->|scheduled scan| API
+  API -->|fixed hosts| Boards[Greenhouse / Lever / Ashby]
+  API -->|optional discovery| Search[Public search index]
+  API --> ORM[SQLAlchemy + Alembic]
+  ORM --> DB[(SQLite or PostgreSQL)]
+```
+
+```mermaid
+erDiagram
+  JOBS {
+    string id PK
+    string dedup UK
+    text payload "fields, stage history, rank, optional evidence"
+    int version "compare and swap on edit"
+    string last_seen_at "nullable UTC observation"
+  }
+  RUNS {
+    string id PK
+    text payload "board, status, timestamps, attempts and counts"
+  }
+```
+
+Runs are independent summaries. They contain no job payloads. On edit the database matches both ID and version, returning HTTP 409 for a stale update or duplicate key. Reload before reconciling a conflict. Startup runs forward migrations and adopts the original two-table schema. Back up the database before an upgrade and start one API process during migration. See [interactive API docs](http://127.0.0.1:8000/docs) when running locally.
+
+## Optional recruiter radar
+
+Paste a public LinkedIn hiring post URL and text to save evidence, or scan a public search index. Activity IDs provide approximate publication times. Scans filter for recent hiring signals and keep partial failures visible. Free Bing RSS can return zero items even when openings exist. Verify the original post yourself. There is no signed-in scraping, outreach or notification delivery.
+
+`docker compose --profile radar up --build -d` starts one worker that calls the private API every six hours. Without Docker, export the same APP_TOKEN and set `RADAR_API_ORIGIN=http://127.0.0.1:8000` before running `python -m backend.radar_worker`. Leave BRAVE_SEARCH_API_KEY unset unless you intend to use a potentially billable third-party service.
+
+## Reproduce the checks
+
+With the Python virtual environment active, run the following from a clean checkout.
+
+```sh
+python -m pip install -r requirements.txt
+python -m pytest -q
+npm ci
+npm test
+npm run build
+npx playwright install chromium
+npm run test:e2e
+```
+
+Playwright starts a temporary SQLite server on port 18734. Use `PW_CHANNEL=chrome` to exercise installed Chrome or `CAPTURE_DEMO=1` to regenerate the screenshot. CI also runs the API suite against temporary schemas in a disposable PostgreSQL instance and verifies a saved job after restarting the Compose app. To repeat database tests outside Docker, set TEST_POSTGRES_URL to a dedicated test database using the `postgresql+psycopg` driver. Refresh the Python lock with `uv pip compile --universal --python-version 3.12 --no-header requirements.in -o requirements.txt`.
+
+## Scope and tradeoffs
+
+Designed for personal workloads. Lists and run summaries are sorted in memory. Imports run synchronously and hold the normalized batch in memory. A process interruption can leave a run marked running. The last observation indicates when a feed included a role, without guaranteeing it is open. Search coverage, live provider behavior and long-running schedules are outside deterministic CI. There is no automatic synchronization between the browser and server datasets.
