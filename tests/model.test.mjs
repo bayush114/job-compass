@@ -6,3 +6,11 @@ test('invalid batch never mutates existing collection',()=>{const existing=[job(
 test('rank penalizes seniority and clearance, does not invent pay',()=>{assert.equal(rank(job()).score,85);assert.equal(rank({...job(),title:'Senior Platform Engineer',description:'8 years and security clearance'}).score,0);assert.ok(rank({...job(),salary_max:null}).reasons.includes('Comparable USD pay unknown'))});
 test('attention includes overdue but excludes closed jobs',()=>{assert.ok(upcoming({...job(),due:'2026-01-01T00:00:00Z'},Date.parse('2026-10-01')));assert.equal(upcoming({...job(),stage:'Rejected',due:'2026-01-01T00:00:00Z'},Date.parse('2026-10-01')),false)});
 test('CSV escapes quotes and spreadsheet formulas',()=>{const out=csv([{...job(),company:'=SUM(A1)',notes:'A "quote"'}]);assert.ok(out.includes("'=SUM"));assert.ok(out.includes('A ""quote""'))});
+
+test('CSV neutralizes formulas after whitespace and spreadsheet control characters',()=>{
+  for(const value of ['  =SUM(A1)','\t+1','\r-1','\n@A1','\tplain']){
+    const out=csv([{...job(),notes:value}]);
+    assert.ok(out.includes("\"'"+value+"\""),JSON.stringify(value))
+  }
+  assert.ok(csv([{...job(),notes:'ordinary note'}]).includes('"ordinary note"'))
+});
