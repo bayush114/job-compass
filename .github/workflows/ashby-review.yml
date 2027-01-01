@@ -1,0 +1,54 @@
+name: Ashby reviewer browser tests
+on:
+  push:
+    branches: [ashby-ci-verification]
+    paths:
+      - 'tests/ashby-review/**'
+      - '.github/workflows/ashby-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ashby-review-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare pinned PDF.js and browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/ashby-fixture.XXXXXX")"
+          npm pack pdfjs-dist@5.6.205 --ignore-scripts --pack-destination "$work"
+          tar -xzf "$work/pdfjs-dist-5.6.205.tgz" -C "$work" package/build/pdf.min.mjs package/build/pdf.worker.min.mjs package/package.json
+          node -e 'if(require(process.argv[1]).version!=="5.6.205")process.exit(1)' "$work/package/package.json"
+          echo "FIXTURE_PDFJS_ROOT=$work/package/build" >> "$GITHUB_ENV"
+          echo "ASHBY_FIXTURE_SCRATCH=$work" >> "$GITHUB_ENV"
+          command -v google-chrome
+          google-chrome --version
+      - name: Verify all 63 Node cases (no skips)
+        working-directory: tests/ashby-review
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap gates.test.mjs form-adapter.test.mjs | tee "$RUNNER_TEMP/ashby-node.txt"
+          for expected in '# tests 63' '# pass 63' '# fail 0' '# skipped 0' '# cancelled 0'; do
+            grep -Fx "$expected" "$RUNNER_TEMP/ashby-node.txt"
+          done
+      - name: Verify 15 real browser cases and PDF evidence
+        working-directory: tests/ashby-review
+        shell: bash
+        run: |
+          set -euo pipefail
+          node run-browser-fixture.mjs "$(command -v google-chrome)" "$FIXTURE_PDFJS_ROOT" "$ASHBY_FIXTURE_SCRATCH" | tee "$RUNNER_TEMP/ashby-browser.json"
+          node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); if(r.passed!==15||r.failed!==0||r.failures.length!==0||!["file","pages","text","pixels"].every(k=>r.evidence[k]===1))process.exit(1)' "$RUNNER_TEMP/ashby-browser.json"
+          echo "63 Node cases and 15 synthetic Chrome cases passed; native file, PDF page, text and nonblank pixels verified." >> "$GITHUB_STEP_SUMMARY"
