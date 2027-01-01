@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
           package-manager-cache: false
       - name: Prepare pinned PDF.js and browser
         shell: bash
@@ -33,6 +33,7 @@ jobs:
           node -e 'if(require(process.argv[1]).version!=="5.6.205")process.exit(1)' "$work/package/package.json"
           echo "FIXTURE_PDFJS_ROOT=$work/package/build" >> "$GITHUB_ENV"
           echo "ASHBY_FIXTURE_SCRATCH=$work" >> "$GITHUB_ENV"
+          node -e 'if(typeof Uint8Array.prototype.toHex!=="function")process.exit(1)'
           command -v google-chrome
           google-chrome --version
       - name: Verify all 63 Node cases (no skips)
